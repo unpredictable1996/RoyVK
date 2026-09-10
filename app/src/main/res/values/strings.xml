@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">RoyVK</string>
+    <string name="title">RoyVK</string>
+    <string name="settings">Настройки</string>
+    <string name="settings_glyph">⚙</string>
+    <string name="theme">Тема</string>
+    <string name="theme_light">Светлая</string>
+    <string name="theme_dark">Тёмная</string>
+    <string name="theme_system">Как в системе</string>
+    <string name="oled_black">Настоящий чёрный для OLED</string>
+    <string name="version">RoyVK v%1$s</string>
+    <string name="home_tab">Главная</string>
+    <string name="messages_tab">Сообщения</string>
+    <string name="news_tab">Новости</string>
+    <string name="friends">Друзья</string>
+    <string name="profile">Страница</string>
+    <string name="groups">Группы</string>
+    <string name="audio">Аудио</string>
+</resources>

@@ -1,0 +1,4 @@
+# Copy this file to vkid.properties. It is ignored by Git.
+# The protected key is a secret: never commit it or put it in a chat.
+VKID_CLIENT_ID=replace-with-your-app-id
+VKID_CLIENT_SECRET=replace-with-your-protected-key

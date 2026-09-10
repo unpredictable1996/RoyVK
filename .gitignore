@@ -1,0 +1,11 @@
+.gradle/
+build/
+.codex-remote-attachments/
+local.properties
+vkid.properties
+keystore.properties
+*.jks
+*.apk
+Kate Mobile.apk
+*.iml
+/.idea/
