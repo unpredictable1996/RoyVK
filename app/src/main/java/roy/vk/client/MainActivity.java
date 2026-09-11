@@ -1,12 +1,22 @@
 package roy.vk.client;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.DownloadManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.webkit.CookieManager;
@@ -18,23 +28,40 @@ import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebViewFeature;
 import android.widget.Button;
 import android.widget.CheckBox;
+import android.widget.GridLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.TextView;
+import android.widget.Toast;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.Locale;
 
 public final class MainActivity extends Activity {
-    private static final int BLUE = Color.rgb(33, 150, 243);
+    private static final int DEFAULT_HEADER_COLOR = Color.rgb(33, 150, 243);
     private static final int WHITE = Color.WHITE;
     private static final int INACTIVE_TAB = Color.rgb(187, 222, 251);
     private static final int TEXT = Color.rgb(45, 45, 45);
     private static final String PREFERENCES = "royvk_preferences";
     private static final String THEME_MODE = "theme_mode";
     private static final String OLED_BLACK = "oled_black";
+    private static final String HEADER_COLOR = "header_color";
+    private static final String LAST_UPDATE_CHECK = "last_update_check";
+    private static final String PENDING_DOWNLOAD = "pending_download";
+    private static final long UPDATE_INTERVAL_MILLIS = 24L * 60L * 60L * 1000L;
+    private static final String RELEASE_ASSET_NAME = "app-release.apk";
+    private static final String GITHUB_LATEST_RELEASE =
+            "https://api.github.com/repos/unpredictable1996/RoyVK/releases/latest";
     private static final String FEED_URL = "https://m.vk.ru/feed";
     private static final String MESSAGES_URL = "https://m.vk.ru/im";
     private static final String FRIENDS_URL = "https://m.vk.ru/friends";
@@ -43,6 +70,7 @@ public final class MainActivity extends Activity {
     private static final String AUDIO_URL = "https://m.vk.ru/audio";
 
     private LinearLayout body;
+    private LinearLayout header;
     private LinearLayout home;
     private WebView webView;
     private ProgressBar progress;
@@ -53,6 +81,11 @@ public final class MainActivity extends Activity {
     private int surfaceColor;
     private int textColor;
     private boolean inSettings;
+    private boolean inSettingsSubpage;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private BroadcastReceiver downloadReceiver;
+    private boolean downloadReceiverRegistered;
+    private TextView cacheSizeView;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -66,9 +99,9 @@ public final class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(surfaceColor);
 
-        LinearLayout header = new LinearLayout(this);
+        header = new LinearLayout(this);
         header.setOrientation(LinearLayout.VERTICAL);
-        header.setBackgroundColor(BLUE);
+        header.setBackgroundColor(headerColor());
         header.setPadding(dp(14), dp(10), dp(8), 0);
 
         LinearLayout titleRow = new LinearLayout(this);
@@ -123,6 +156,8 @@ public final class MainActivity extends Activity {
 
         buildHome();
         showHome();
+        registerDownloadReceiver();
+        checkForUpdates(false);
     }
 
     private void buildHome() {
@@ -196,6 +231,7 @@ public final class MainActivity extends Activity {
 
     private void showSettings() {
         inSettings = true;
+        inSettingsSubpage = false;
         body.removeAllViews();
 
         LinearLayout settings = new LinearLayout(this);
@@ -209,12 +245,81 @@ public final class MainActivity extends Activity {
         heading.setTextColor(textColor);
         settings.addView(heading, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42)));
 
-        TextView themeLabel = new TextView(this);
-        themeLabel.setText(R.string.theme);
-        themeLabel.setTextSize(15);
-        themeLabel.setTextColor(secondaryTextColor());
-        settings.addView(themeLabel);
+        settings.addView(settingsItem(R.string.theme, R.string.theme_summary,
+                view -> showThemeSettings()));
+        settings.addView(settingsItem(R.string.header_background, R.string.header_background_summary,
+                view -> showHeaderColorSettings()));
 
+        Button checkUpdates = new Button(this);
+        checkUpdates.setText(R.string.check_updates);
+        checkUpdates.setTextColor(textColor);
+        checkUpdates.setAllCaps(false);
+        checkUpdates.setOnClickListener(view -> checkForUpdates(true));
+        settings.addView(checkUpdates, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(50)));
+
+        TextView cacheTitle = new TextView(this);
+        cacheTitle.setText(R.string.cache_title);
+        cacheTitle.setTextSize(15);
+        cacheTitle.setTextColor(secondaryTextColor());
+        cacheTitle.setPadding(0, dp(14), 0, 0);
+        settings.addView(cacheTitle);
+
+        cacheSizeView = new TextView(this);
+        cacheSizeView.setTextSize(16);
+        cacheSizeView.setTextColor(textColor);
+        cacheSizeView.setPadding(0, dp(4), 0, 0);
+        settings.addView(cacheSizeView);
+
+        Button clearCache = new Button(this);
+        clearCache.setText(R.string.clear_cache);
+        clearCache.setTextColor(textColor);
+        clearCache.setAllCaps(false);
+        clearCache.setOnClickListener(view -> confirmCacheClear());
+        settings.addView(clearCache, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(50)));
+        updateCacheSize();
+
+        View spacer = new View(this);
+        settings.addView(spacer, new LinearLayout.LayoutParams(1, 0, 1));
+
+        TextView version = new TextView(this);
+        version.setText(getString(R.string.version, BuildConfig.VERSION_NAME));
+        version.setTextSize(12);
+        version.setTextColor(secondaryTextColor());
+        version.setGravity(Gravity.CENTER_HORIZONTAL);
+        settings.addView(version, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(28)));
+
+        body.addView(settings, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+    }
+
+    private View settingsItem(int titleText, int summaryText, View.OnClickListener listener) {
+        LinearLayout item = new LinearLayout(this);
+        item.setOrientation(LinearLayout.VERTICAL);
+        item.setGravity(Gravity.CENTER_VERTICAL);
+        item.setPadding(0, dp(8), 0, dp(8));
+        item.setBackgroundColor(surfaceColor);
+        item.setOnClickListener(listener);
+
+        TextView title = new TextView(this);
+        title.setText(titleText);
+        title.setTextSize(18);
+        title.setTextColor(textColor);
+        item.addView(title);
+
+        TextView summary = new TextView(this);
+        summary.setText(summaryText);
+        summary.setTextSize(14);
+        summary.setTextColor(secondaryTextColor());
+        summary.setPadding(0, dp(2), 0, 0);
+        item.addView(summary);
+        return item;
+    }
+
+    private void showThemeSettings() {
+        inSettings = true;
+        inSettingsSubpage = true;
+        body.removeAllViews();
+
+        LinearLayout page = settingsPage(R.string.theme);
         SharedPreferences preferences = preferences();
         RadioGroup themeChoices = new RadioGroup(this);
         RadioButton light = themeChoice(R.string.theme_light, R.id.theme_light);
@@ -232,7 +337,7 @@ public final class MainActivity extends Activity {
             preferences.edit().putString(THEME_MODE, mode).apply();
             recreate();
         });
-        settings.addView(themeChoices);
+        page.addView(themeChoices);
 
         CheckBox oled = new CheckBox(this);
         oled.setText(R.string.oled_black);
@@ -243,19 +348,63 @@ public final class MainActivity extends Activity {
             preferences.edit().putBoolean(OLED_BLACK, checked).apply();
             recreate();
         });
-        settings.addView(oled, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52)));
+        page.addView(oled, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52)));
+        body.addView(page, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+    }
 
-        View spacer = new View(this);
-        settings.addView(spacer, new LinearLayout.LayoutParams(1, 0, 1));
+    private void showHeaderColorSettings() {
+        inSettings = true;
+        inSettingsSubpage = true;
+        body.removeAllViews();
 
-        TextView version = new TextView(this);
-        version.setText(getString(R.string.version, BuildConfig.VERSION_NAME));
-        version.setTextSize(12);
-        version.setTextColor(secondaryTextColor());
-        version.setGravity(Gravity.CENTER_HORIZONTAL);
-        settings.addView(version, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(28)));
+        LinearLayout page = settingsPage(R.string.header_background);
+        TextView hint = new TextView(this);
+        hint.setText(R.string.choose_header_color);
+        hint.setTextSize(15);
+        hint.setTextColor(secondaryTextColor());
+        hint.setPadding(0, 0, 0, dp(10));
+        page.addView(hint);
 
-        body.addView(settings, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+        int[] colors = {
+                Color.rgb(244, 67, 54), Color.rgb(233, 30, 99), Color.rgb(156, 39, 176), Color.rgb(103, 58, 183),
+                Color.rgb(63, 81, 181), DEFAULT_HEADER_COLOR, Color.rgb(3, 169, 244), Color.rgb(0, 188, 212),
+                Color.rgb(0, 150, 136), Color.rgb(76, 175, 80), Color.rgb(139, 195, 74), Color.rgb(205, 220, 57),
+                Color.rgb(255, 235, 59), Color.rgb(255, 193, 7), Color.rgb(255, 152, 0), Color.rgb(255, 87, 34),
+                Color.rgb(121, 85, 72), Color.rgb(158, 158, 158), Color.rgb(96, 125, 139), Color.BLACK
+        };
+        GridLayout palette = new GridLayout(this);
+        palette.setColumnCount(4);
+        palette.setUseDefaultMargins(false);
+        for (int color : colors) {
+            View swatch = new View(this);
+            swatch.setBackgroundColor(color);
+            swatch.setContentDescription(getString(R.string.select_color));
+            swatch.setOnClickListener(view -> {
+                preferences().edit().putInt(HEADER_COLOR, color).apply();
+                header.setBackgroundColor(color);
+                Toast.makeText(this, R.string.header_color_saved, Toast.LENGTH_SHORT).show();
+            });
+            GridLayout.LayoutParams params = new GridLayout.LayoutParams(
+                    GridLayout.spec(GridLayout.UNDEFINED, 1f), GridLayout.spec(GridLayout.UNDEFINED, 1f));
+            params.width = 0;
+            params.height = dp(72);
+            palette.addView(swatch, params);
+        }
+        page.addView(palette, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        body.addView(page, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+    }
+
+    private LinearLayout settingsPage(int headingText) {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setPadding(dp(18), dp(18), dp(18), dp(12));
+        page.setBackgroundColor(surfaceColor);
+        TextView heading = new TextView(this);
+        heading.setText(headingText);
+        heading.setTextSize(22);
+        heading.setTextColor(textColor);
+        page.addView(heading, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42)));
+        return page;
     }
 
     private RadioButton themeChoice(int text, int id) {
@@ -352,10 +501,248 @@ public final class MainActivity extends Activity {
         return textColor == TEXT ? Color.rgb(117, 117, 117) : Color.rgb(170, 170, 170);
     }
 
+    private int headerColor() {
+        return preferences().getInt(HEADER_COLOR, DEFAULT_HEADER_COLOR);
+    }
+
+    private void updateCacheSize() {
+        if (cacheSizeView == null) return;
+        new Thread(() -> {
+            long bytes = directorySize(getCacheDir()) + directorySize(getExternalCacheDir());
+            mainHandler.post(() -> {
+                if (cacheSizeView != null) {
+                    cacheSizeView.setText(getString(R.string.cache_size, formatBytes(bytes)));
+                }
+            });
+        }).start();
+    }
+
+    private void confirmCacheClear() {
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.clear_cache_title)
+                .setMessage(R.string.clear_cache_message)
+                .setNegativeButton(R.string.later, null)
+                .setPositiveButton(R.string.clear, (dialog, which) -> clearCache())
+                .show();
+    }
+
+    private void clearCache() {
+        new Thread(() -> {
+            if (webView != null) {
+                mainHandler.post(() -> {
+                    webView.clearCache(true);
+                    webView.clearHistory();
+                    webView.clearFormData();
+                });
+            }
+            clearDirectoryContents(getCacheDir());
+            clearDirectoryContents(getExternalCacheDir());
+            mainHandler.post(() -> {
+                Toast.makeText(this, R.string.cache_cleared, Toast.LENGTH_SHORT).show();
+                updateCacheSize();
+            });
+        }).start();
+    }
+
+    private long directorySize(File file) {
+        if (file == null || !file.exists()) return 0L;
+        if (file.isFile()) return file.length();
+        long total = 0L;
+        File[] children = file.listFiles();
+        if (children != null) {
+            for (File child : children) total += directorySize(child);
+        }
+        return total;
+    }
+
+    private void clearDirectoryContents(File directory) {
+        if (directory == null) return;
+        File[] children = directory.listFiles();
+        if (children != null) {
+            for (File child : children) deleteRecursively(child);
+        }
+    }
+
+    private void deleteRecursively(File file) {
+        if (file.isDirectory()) {
+            File[] children = file.listFiles();
+            if (children != null) {
+                for (File child : children) deleteRecursively(child);
+            }
+        }
+        file.delete();
+    }
+
+    private String formatBytes(long bytes) {
+        if (bytes < 1024L) return "0 КБ";
+        if (bytes < 1024L * 1024L) return bytes / 1024L + " КБ";
+        return String.format(Locale.getDefault(), "%.1f МБ", bytes / (1024d * 1024d));
+    }
+
+    private void checkForUpdates(boolean userRequested) {
+        long now = System.currentTimeMillis();
+        long lastCheck = preferences().getLong(LAST_UPDATE_CHECK, 0L);
+        if (!userRequested && now - lastCheck < UPDATE_INTERVAL_MILLIS) return;
+        preferences().edit().putLong(LAST_UPDATE_CHECK, now).apply();
+        if (userRequested) Toast.makeText(this, R.string.checking_updates, Toast.LENGTH_SHORT).show();
+
+        new Thread(() -> {
+            try {
+                UpdateInfo update = fetchUpdate();
+                mainHandler.post(() -> {
+                    if (update == null) {
+                        if (userRequested) Toast.makeText(this, R.string.no_updates, Toast.LENGTH_SHORT).show();
+                    } else {
+                        showUpdateDialog(update);
+                    }
+                });
+            } catch (Exception error) {
+                if (userRequested) {
+                    mainHandler.post(() -> Toast.makeText(this, R.string.update_check_error, Toast.LENGTH_SHORT).show());
+                }
+            }
+        }).start();
+    }
+
+    private UpdateInfo fetchUpdate() throws Exception {
+        HttpURLConnection connection = (HttpURLConnection) new URL(GITHUB_LATEST_RELEASE).openConnection();
+        connection.setConnectTimeout(10_000);
+        connection.setReadTimeout(10_000);
+        connection.setRequestProperty("Accept", "application/vnd.github+json");
+        connection.setRequestProperty("User-Agent", "RoyVK-Android");
+        try {
+            if (connection.getResponseCode() != HttpURLConnection.HTTP_OK) return null;
+            StringBuilder response = new StringBuilder();
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream()))) {
+                String line;
+                while ((line = reader.readLine()) != null) response.append(line);
+            }
+            JSONObject release = new JSONObject(response.toString());
+            String version = release.optString("tag_name");
+            if (!isNewerVersion(version)) return null;
+            JSONArray assets = release.optJSONArray("assets");
+            if (assets == null) return null;
+            for (int index = 0; index < assets.length(); index++) {
+                JSONObject asset = assets.getJSONObject(index);
+                if (RELEASE_ASSET_NAME.equals(asset.optString("name"))) {
+                    String url = asset.optString("browser_download_url");
+                    Uri uri = Uri.parse(url);
+                    if ("https".equals(uri.getScheme()) && "github.com".equals(uri.getHost())) {
+                        return new UpdateInfo(version, url);
+                    }
+                }
+            }
+            return null;
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private boolean isNewerVersion(String candidate) {
+        int[] available = versionParts(candidate);
+        int[] installed = versionParts(BuildConfig.VERSION_NAME);
+        for (int index = 0; index < Math.max(available.length, installed.length); index++) {
+            int remote = index < available.length ? available[index] : 0;
+            int local = index < installed.length ? installed[index] : 0;
+            if (remote != local) return remote > local;
+        }
+        return false;
+    }
+
+    private int[] versionParts(String version) {
+        String normalized = version.replaceFirst("^[vV]", "").split("[-+]", 2)[0];
+        String[] pieces = normalized.split("\\.");
+        int[] values = new int[pieces.length];
+        for (int index = 0; index < pieces.length; index++) {
+            try {
+                values[index] = Integer.parseInt(pieces[index]);
+            } catch (NumberFormatException error) {
+                return new int[]{0};
+            }
+        }
+        return values;
+    }
+
+    private void showUpdateDialog(UpdateInfo update) {
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.update_available_title)
+                .setMessage(getString(R.string.update_available_message, update.version))
+                .setNegativeButton(R.string.later, null)
+                .setPositiveButton(R.string.download_update, (dialog, which) -> downloadUpdate(update))
+                .show();
+    }
+
+    private void downloadUpdate(UpdateInfo update) {
+        DownloadManager.Request request = new DownloadManager.Request(Uri.parse(update.downloadUrl));
+        request.setTitle("RoyVK " + update.version);
+        request.setDescription(getString(R.string.update_downloading));
+        request.setMimeType("application/vnd.android.package-archive");
+        request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+        request.setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS,
+                "RoyVK-" + update.version.replaceAll("[^A-Za-z0-9._-]", "") + ".apk");
+        DownloadManager manager = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+        long downloadId = manager.enqueue(request);
+        preferences().edit().putLong(PENDING_DOWNLOAD, downloadId).apply();
+        Toast.makeText(this, R.string.update_downloading, Toast.LENGTH_SHORT).show();
+    }
+
+    private void registerDownloadReceiver() {
+        downloadReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                long downloadId = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L);
+                if (downloadId != preferences().getLong(PENDING_DOWNLOAD, -2L)) return;
+                DownloadManager manager = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+                DownloadManager.Query query = new DownloadManager.Query().setFilterById(downloadId);
+                try (Cursor cursor = manager.query(query)) {
+                    if (!cursor.moveToFirst() || cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                            != DownloadManager.STATUS_SUCCESSFUL) {
+                        Toast.makeText(MainActivity.this, R.string.update_download_error, Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                }
+                Uri apkUri = manager.getUriForDownloadedFile(downloadId);
+                Intent install = new Intent(Intent.ACTION_VIEW)
+                        .setDataAndType(apkUri, "application/vnd.android.package-archive")
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                try {
+                    startActivity(install);
+                } catch (Exception error) {
+                    Toast.makeText(MainActivity.this, R.string.update_download_error, Toast.LENGTH_SHORT).show();
+                }
+            }
+        };
+        IntentFilter filter = new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(downloadReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(downloadReceiver, filter);
+        }
+        downloadReceiverRegistered = true;
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (downloadReceiverRegistered) unregisterReceiver(downloadReceiver);
+        super.onDestroy();
+    }
+
+    private static final class UpdateInfo {
+        final String version;
+        final String downloadUrl;
+
+        UpdateInfo(String version, String downloadUrl) {
+            this.version = version;
+            this.downloadUrl = downloadUrl;
+        }
+    }
+
     @Override
     public void onBackPressed() {
         if (inSettings) {
-            showHome();
+            if (inSettingsSubpage) showSettings();
+            else showHome();
         } else if (webView != null && webView.getParent() != null) {
             if (webView.canGoBack()) {
                 webView.goBack();
