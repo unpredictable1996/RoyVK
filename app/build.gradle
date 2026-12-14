@@ -10,14 +10,14 @@ if (keystorePropertiesFile.exists()) {
 
 android {
     namespace 'roy.vk.client'
-    compileSdk 34
+    compileSdk 37
 
     defaultConfig {
         applicationId 'roy.vk.client'
         minSdk 23
-        targetSdk 34
-        versionCode 9
-        versionName '0.1.8'
+        targetSdk 37
+        versionCode 11
+        versionName '0.1.10'
     }
 
     compileOptions {
@@ -51,5 +51,6 @@ android {
 }
 
 dependencies {
-    implementation 'androidx.webkit:webkit:1.12.1'
+    // WebKit 1.16+ requires API 24. Keep Android 6 compatible.
+    implementation 'androidx.webkit:webkit:1.15.0'
 }

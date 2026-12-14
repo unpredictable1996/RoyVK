@@ -8,6 +8,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Color;
@@ -19,6 +21,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
+import android.view.WindowInsets;
 import android.webkit.CookieManager;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -84,8 +87,9 @@ public final class MainActivity extends Activity {
     private boolean inSettingsSubpage;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private BroadcastReceiver downloadReceiver;
-    private boolean downloadReceiverRegistered;
+    private boolean resumed;
     private TextView cacheSizeView;
+    private BackNavigation backNavigation;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -152,11 +156,20 @@ public final class MainActivity extends Activity {
         body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         root.addView(body, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        if (Build.VERSION.SDK_INT >= 35) {
+            root.setOnApplyWindowInsetsListener((view, insets) -> {
+                android.graphics.Insets safe = insets.getInsets(WindowInsets.Type.systemBars()
+                        | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+                return insets;
+            });
+        }
         setContentView(root);
+        if (Build.VERSION.SDK_INT >= 33) backNavigation = new BackNavigation();
 
         buildHome();
         showHome();
-        registerDownloadReceiver();
+
         checkForUpdates(false);
     }
 
@@ -209,6 +222,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showHome() {
+        if (Build.VERSION.SDK_INT >= 33 && backNavigation != null) backNavigation.setEnabled(false);
         inSettings = false;
         activeTab = R.string.home_tab;
         updateTabs();
@@ -217,6 +231,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showWeb(String url, int selectedTab) {
+        if (Build.VERSION.SDK_INT >= 33 && backNavigation != null) backNavigation.setEnabled(true);
         inSettings = false;
         activeTab = selectedTab;
         updateTabs();
@@ -230,6 +245,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showSettings() {
+        if (Build.VERSION.SDK_INT >= 33 && backNavigation != null) backNavigation.setEnabled(true);
         inSettings = true;
         inSettingsSubpage = false;
         body.removeAllViews();
@@ -431,7 +447,14 @@ public final class MainActivity extends Activity {
         tab.setAlpha(selected ? 1f : 0.9f);
     }
 
+    // VK requires scripts. Do not expose a JavaScript bridge or local app data.
+    @android.annotation.SuppressLint("SetJavaScriptEnabled")
     private void configureWebView() {
+        android.webkit.WebSettings settings = webView.getSettings();
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        settings.setJavaScriptCanOpenWindowsAutomatically(false);
         webView.getSettings().setJavaScriptEnabled(true);
         webView.getSettings().setDomStorageEnabled(true);
         webView.getSettings().setLoadWithOverviewMode(true);
@@ -442,15 +465,18 @@ public final class MainActivity extends Activity {
             WebSettingsCompat.setAlgorithmicDarkeningAllowed(webView.getSettings(), isDarkThemeSelected());
         }
         CookieManager.getInstance().setAcceptCookie(true);
-        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false);
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                Uri url = request.getUrl();
-                if ("https".equalsIgnoreCase(url.getScheme()) && isVkHost(url.getHost())) return false;
-                startActivity(new Intent(Intent.ACTION_VIEW, url));
-                return true;
+                return routeLink(request.getUrl(), request.isForMainFrame());
+            }
+
+            @Override
+            @SuppressWarnings("deprecation")
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                return routeLink(Uri.parse(url), true);
             }
         });
         webView.setWebChromeClient(new WebChromeClient() {
@@ -460,6 +486,20 @@ public final class MainActivity extends Activity {
                 progress.setVisibility(newProgress == 100 ? View.INVISIBLE : View.VISIBLE);
             }
         });
+    }
+
+    private boolean routeLink(Uri url, boolean mainFrame) {
+        if (!"https".equalsIgnoreCase(url.getScheme()) || url.getHost() == null
+                || url.getUserInfo() != null || url.toString().contains("\\")) return true;
+        if (isVkHost(url.getHost()) && (url.getPort() == -1 || url.getPort() == 443)) return false;
+        if (mainFrame) {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE));
+            } catch (android.content.ActivityNotFoundException | SecurityException unavailable) {
+                Toast.makeText(this, R.string.link_unavailable, Toast.LENGTH_SHORT).show();
+            }
+        }
+        return true;
     }
 
     private boolean isVkHost(String host) {
@@ -686,45 +726,113 @@ public final class MainActivity extends Activity {
         Toast.makeText(this, R.string.update_downloading, Toast.LENGTH_SHORT).show();
     }
 
-    private void registerDownloadReceiver() {
+    @Override
+    @android.annotation.SuppressLint("UnspecifiedRegisterReceiverFlag") // Flags are unavailable before API 33.
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
         downloadReceiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
-                long downloadId = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L);
-                if (downloadId != preferences().getLong(PENDING_DOWNLOAD, -2L)) return;
-                DownloadManager manager = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-                DownloadManager.Query query = new DownloadManager.Query().setFilterById(downloadId);
-                try (Cursor cursor = manager.query(query)) {
-                    if (!cursor.moveToFirst() || cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
-                            != DownloadManager.STATUS_SUCCESSFUL) {
-                        Toast.makeText(MainActivity.this, R.string.update_download_error, Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                }
-                Uri apkUri = manager.getUriForDownloadedFile(downloadId);
-                Intent install = new Intent(Intent.ACTION_VIEW)
-                        .setDataAndType(apkUri, "application/vnd.android.package-archive")
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                try {
-                    startActivity(install);
-                } catch (Exception error) {
-                    Toast.makeText(MainActivity.this, R.string.update_download_error, Toast.LENGTH_SHORT).show();
-                }
+                if (intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+                        == preferences().getLong(PENDING_DOWNLOAD, -2L)) checkPendingUpdate();
             }
         };
         IntentFilter filter = new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(downloadReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        if (Build.VERSION.SDK_INT >= 33) {
+            // DownloadManager runs outside our UID. Always re-query its actual status.
+            registerReceiver(downloadReceiver, filter, Context.RECEIVER_EXPORTED);
         } else {
             registerReceiver(downloadReceiver, filter);
         }
-        downloadReceiverRegistered = true;
+        checkPendingUpdate();
     }
 
     @Override
+    protected void onPause() {
+        resumed = false;
+        unregisterReceiver(downloadReceiver);
+        super.onPause();
+    }
+
+    private boolean checkingDownload;
+    private boolean recheckDownload;
+
+    private void checkPendingUpdate() {
+        long id = preferences().getLong(PENDING_DOWNLOAD, -1L);
+        if (id < 0 || !resumed) return;
+        if (checkingDownload) {
+            recheckDownload = true;
+            return;
+        }
+        recheckDownload = false;
+        checkingDownload = true;
+        new Thread(() -> {
+            DownloadManager manager = getSystemService(DownloadManager.class);
+            Uri verified = null;
+            boolean terminal = true;
+            try (Cursor cursor = manager.query(new DownloadManager.Query().setFilterById(id))) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    int status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
+                    if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                        String local = cursor.getString(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI));
+                        if (local != null && matchesRelease(Uri.parse(local).getPath())) {
+                            verified = manager.getUriForDownloadedFile(id);
+                        }
+                    } else {
+                        terminal = status == DownloadManager.STATUS_FAILED;
+                    }
+                }
+            } catch (Exception ignored) {
+                // Fail closed on an unreadable or invalid archive.
+            }
+            Uri apk = verified;
+            boolean complete = terminal;
+            mainHandler.post(() -> {
+                checkingDownload = false;
+                if (!resumed) return;
+                if (!complete || preferences().getLong(PENDING_DOWNLOAD, -1L) != id) {
+                    if (recheckDownload) checkPendingUpdate();
+                    return;
+                }
+                preferences().edit().remove(PENDING_DOWNLOAD).apply();
+                if (apk != null) {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW)
+                                .setDataAndType(apk, "application/vnd.android.package-archive")
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                        return;
+                    } catch (android.content.ActivityNotFoundException | SecurityException ignored) {
+                        // Show the same error as for an unavailable download.
+                    }
+                }
+                Toast.makeText(this, R.string.update_download_error, Toast.LENGTH_SHORT).show();
+            });
+        }).start();
+    }
+
+    @SuppressWarnings("deprecation")
+    private boolean matchesRelease(String path) throws PackageManager.NameNotFoundException {
+        if (path == null) return false;
+        PackageManager pm = getPackageManager();
+        int flags = Build.VERSION.SDK_INT >= 28
+                ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
+        PackageInfo candidate = pm.getPackageArchiveInfo(path, flags);
+        if (candidate == null || !getPackageName().equals(candidate.packageName)) return false;
+        PackageInfo installed = pm.getPackageInfo(getPackageName(), flags);
+        if (Build.VERSION.SDK_INT >= 28) {
+            return candidate.getLongVersionCode() > installed.getLongVersionCode()
+                    && candidate.signingInfo != null && installed.signingInfo != null
+                    && java.util.Arrays.equals(candidate.signingInfo.getApkContentsSigners(),
+                            installed.signingInfo.getApkContentsSigners());
+        }
+        return candidate.versionCode > installed.versionCode && candidate.signatures != null
+                && java.util.Arrays.equals(candidate.signatures, installed.signatures);
+    }
+    @Override
     protected void onDestroy() {
-        if (downloadReceiverRegistered) unregisterReceiver(downloadReceiver);
+        if (Build.VERSION.SDK_INT >= 33 && backNavigation != null) backNavigation.setEnabled(false);
+
         super.onDestroy();
     }
 
@@ -738,8 +846,35 @@ public final class MainActivity extends Activity {
         }
     }
 
+    // Let Android handle back on the home screen, including its system preview.
+    @androidx.annotation.RequiresApi(33)
+    private final class BackNavigation implements android.window.OnBackInvokedCallback {
+        private boolean enabled;
+
+        void setEnabled(boolean enable) {
+            if (enabled == enable) return;
+            if (enable) {
+                getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                        android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this);
+            } else {
+                getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(this);
+            }
+            enabled = enable;
+        }
+
+        @Override public void onBackInvoked() {
+            navigateBack();
+        }
+    }
+
     @Override
+    @SuppressWarnings("deprecation")
+    @android.annotation.SuppressLint("GestureBackNavigation") // Legacy fallback. API 33+ uses BackNavigation.
     public void onBackPressed() {
+        if (!navigateBack()) super.onBackPressed();
+    }
+
+    private boolean navigateBack() {
         if (inSettings) {
             if (inSettingsSubpage) showSettings();
             else showHome();
@@ -750,7 +885,8 @@ public final class MainActivity extends Activity {
                 showHome();
             }
         } else {
-            super.onBackPressed();
+            return false;
         }
+        return true;
     }
 }

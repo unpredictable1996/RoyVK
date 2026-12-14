@@ -1,5 +1,6 @@
 <resources>
     <string name="app_name">RoyVK</string>
+    <string name="link_unavailable">Не удалось открыть ссылку</string>
     <string name="title">RoyVK</string>
     <string name="settings">Настройки</string>
     <string name="settings_glyph">⚙</string>
