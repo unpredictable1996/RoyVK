@@ -1,37 +1,48 @@
 # RoyVK
 
-Personal Android VK web shell. It has its own package name (`roy.vk.client`)
-and is not a modified Kate Mobile build. It displays the official mobile VK
-website and does not use undocumented API calls, scrape the page, or automate
-actions.
+RoyVK — Android-приложение для работы с мобильной версией ВКонтакте. Страницы VK открываются внутри приложения через WebView, а навигация и настройки оформлены отдельно.
 
-## License
+Проект имеет собственное имя пакета `roy.vk.client`, не связан с VK и не является модификацией Kate Mobile. Доступные функции и их работа зависят от мобильной версии сайта VK.
 
-Released under the [Unlicense](LICENSE). Copy, modify, publish, and distribute
-it freely, at your own risk.
+## Возможности
 
-## First build
+- Быстрый переход к сообщениям, новостям, друзьям, странице, группам и аудио.
+- Светлая, тёмная и системная темы, а также чёрный фон для OLED-экранов.
+- Выбор цвета верхней панели.
+- Просмотр размера и очистка кэша с сохранением входа в VK.
+- Проверка обновлений из GitHub Releases и установка через системный установщик Android.
 
-Open this folder in Android Studio and run the `app` configuration, or run
-`gradlew.bat assembleDebug` after the wrapper is generated.
+## Установка
 
-## Signed release APK
+Скачайте [последнюю версию APK](https://github.com/unpredictable1996/RoyVK/releases/latest/download/app-release.apk) или откройте [страницу релизов](https://github.com/unpredictable1996/RoyVK/releases). Для установки APK может потребоваться разрешить установку приложений из выбранного источника в настройках Android.
 
-The release certificate is intentionally stored outside this project. Copy
-`keystore.properties.example` to `keystore.properties`, fill the local
-keystore password and key password, then build with:
+Приложению нужен Android 6.0 или новее. Текущий релиз — **0.1.10**. После установки обновления можно проверять в настройках RoyVK.
 
+## Сборка
+
+Откройте проект в Android Studio с установленными JDK 17 и Android SDK для API 37. Для отладочной сборки из корня проекта в Windows выполните:
+
+```powershell
+.\gradlew.bat assembleDebug
 ```
-gradlew.bat assembleRelease
+
+APK появится в `app/build/outputs/apk/debug/`. Проект использует AndroidX WebKit 1.15.0 и поддерживает устройства начиная с API 23.
+
+### Подписанная версия
+
+Для подписанной сборки создайте в корне проекта файл `keystore.properties` со своими данными:
+
+```properties
+RELEASE_STORE_FILE=путь_к_хранилищу_ключей
+RELEASE_STORE_PASSWORD=пароль_хранилища
+RELEASE_KEY_ALIAS=имя_ключа
+RELEASE_KEY_PASSWORD=пароль_ключа
 ```
 
-The output is `app/build/outputs/apk/release/app-release.apk`. Keep both the
-certificate and its passwords backed up; every future update must use this
-same certificate.
+Затем выполните `.\gradlew.bat assembleRelease`. Готовый APK находится в `app/build/outputs/apk/release/`. Файл настроек и хранилище ключей исключены из Git. Для обновления уже установленного приложения сборку необходимо подписать тем же ключом, что и предыдущую версию.
 
-## VK ID credentials
+Данные VK ID в текущей версии не используются. Пример `vkid.properties.example` сохранён для возможной будущей интеграции.
 
-The app ID is public, but the protected VK ID key is not. Copy
-`vkid.properties.example` to `vkid.properties`, fill it locally, and keep the
-file outside version control. These credentials are not used by the WebView
-prototype; they are reserved for a future official API/OAuth integration.
+## Лицензия
+
+Проект распространяется на условиях [Unlicense](LICENSE).
